@@ -1,0 +1,35 @@
+## Build outputs & publish artifacts
+[Bb]in/
+[Oo]bj/
+[Oo]ut/
+[Pp]ublish/
+artifacts/
+
+## Visual Studio / Rider / VS Code
+.vs/
+.vscode/
+.idea/
+*.rsuser
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+
+## .NET / NuGet / Test results
+[Tt]est[Rr]esult*/
+[Bb]uild[Ll]og.*
+project.lock.json
+project.fragment.lock.json
+*.nupkg
+*.snupkg
+
+## Local config overrides (keep appsettings.json as template)
+appsettings.Development.json
+appsettings.Local.json
+appsettings.*.local.json
+
+## OS-generated files
+.DS_Store
+Thumbs.db
+Desktop.ini
