@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -14,11 +13,15 @@ internal enum InputSourceType
     Hdmi
 }
 
+internal sealed record MonitorInfoSummary(
+    int Index,
+    string Description,
+    InputSourceType CurrentSource,
+    uint RawVcpInput);
+
 internal static class SwitchMonitor
 {
     private const byte VcpInputSelect = 0x60;
-    private const uint EDD_GET_DEVICE_INTERFACE_NAME = 0x00000001;
-    private const uint DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x00000001;
 
     private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
@@ -32,38 +35,6 @@ internal static class SwitchMonitor
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct MONITORINFOEX
-    {
-        public int cbSize;
-        public RECT rcMonitor;
-        public RECT rcWork;
-        public uint dwFlags;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string szDevice;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct DISPLAY_DEVICE
-    {
-        public int cb;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string DeviceName;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-        public string DeviceString;
-
-        public uint StateFlags;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-        public string DeviceID;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-        public string DeviceKey;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct PHYSICAL_MONITOR
     {
         public IntPtr hPhysicalMonitor;
@@ -72,16 +43,8 @@ internal static class SwitchMonitor
         public string szPhysicalMonitorDescription;
     }
 
-    private sealed record MonitorEntry(PHYSICAL_MONITOR Physical, string HardwareId, int DiscoveryOrder);
-
     [DllImport("user32.dll")]
     private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFOEX lpmi);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern bool EnumDisplayDevices(string? lpDevice, uint iDevNum, ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
 
     [DllImport("dxva2.dll", SetLastError = true)]
     private static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, out uint pdwNumberOfPhysicalMonitors);
@@ -107,11 +70,9 @@ internal static class SwitchMonitor
     private static extern bool DestroyPhysicalMonitors(uint dwPhysicalMonitorArraySize, [In] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
 
     /// <summary>
-    /// Extend ve Duplicate modları arasında geçiş yapıldığında Windows DISPLAY1/DISPLAY2 sırasını değiştirebildiği için
-    /// tüm fiziksel monitörleri Hardware ID (ör. UID4353, UID4355) sırasına göre deterministik olarak sıralar.
-    /// Böylece MonitorIndex=0 ve MonitorIndex=1 her modda her zaman aynı fiziksel monitörü temsil eder.
+    /// Hem Extend hem Duplicate modda GPU'nun döndürdüğü tüm fiziksel monitörleri sırasıyla toplar.
     /// </summary>
-    private static List<MonitorEntry> GetOrderedMonitors()
+    private static List<PHYSICAL_MONITOR> GetAllPhysicalMonitors()
     {
         var hMonitors = new List<IntPtr>();
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMonitor, IntPtr hdc, ref RECT rect, IntPtr data) =>
@@ -120,80 +81,72 @@ internal static class SwitchMonitor
             return true;
         }, IntPtr.Zero);
 
-        var entries = new List<MonitorEntry>();
-        int order = 0;
-
+        var list = new List<PHYSICAL_MONITOR>();
         foreach (IntPtr hMonitor in hMonitors)
         {
-            var mi = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
-            string gdiDevice = GetMonitorInfo(hMonitor, ref mi) ? mi.szDevice : string.Empty;
-            List<string> hardwareIds = GetAttachedMonitorHardwareIds(gdiDevice);
-
             if (GetNumberOfPhysicalMonitorsFromHMONITOR(hMonitor, out uint count) && count > 0)
             {
                 var arr = new PHYSICAL_MONITOR[count];
                 if (GetPhysicalMonitorsFromHMONITOR(hMonitor, count, arr))
                 {
-                    for (int i = 0; i < count; i++)
-                    {
-                        string hwId = i < hardwareIds.Count ? hardwareIds[i] : string.Empty;
-                        entries.Add(new MonitorEntry(arr[i], hwId, order++));
-                    }
+                    list.AddRange(arr);
                 }
             }
         }
 
-        return entries
-            .OrderBy(e => string.IsNullOrEmpty(e.HardwareId) ? 1 : 0)
-            .ThenBy(e => e.HardwareId, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(e => e.DiscoveryOrder)
-            .ToList();
+        return list;
     }
 
-    private static List<string> GetAttachedMonitorHardwareIds(string gdiDeviceName)
+    private static void ReleaseMonitors(List<PHYSICAL_MONITOR> monitors)
     {
-        var ids = new List<string>();
-        if (string.IsNullOrEmpty(gdiDeviceName))
-            return ids;
-
-        for (uint i = 0; ; i++)
+        if (monitors.Count > 0)
         {
-            var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
-            if (!EnumDisplayDevices(gdiDeviceName, i, ref dd, EDD_GET_DEVICE_INTERFACE_NAME))
-                break;
+            DestroyPhysicalMonitors((uint)monitors.Count, monitors.ToArray());
+        }
+    }
 
-            if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0)
+    public static List<MonitorInfoSummary> GetMonitorSummaries(AppConfig config)
+    {
+        var result = new List<MonitorInfoSummary>();
+        var monitors = GetAllPhysicalMonitors();
+        try
+        {
+            for (int i = 0; i < monitors.Count; i++)
             {
-                ids.Add(dd.DeviceID ?? string.Empty);
+                uint raw = 0;
+                InputSourceType src = InputSourceType.Unknown;
+                if (GetVCPFeatureAndVCPFeatureReply(monitors[i].hPhysicalMonitor, VcpInputSelect, out _, out uint curVal, out _))
+                {
+                    raw = curVal & 0xFF;
+                    src = ClassifyInput(raw, config);
+                }
+
+                string desc = string.IsNullOrWhiteSpace(monitors[i].szPhysicalMonitorDescription)
+                    ? $"Monitör {i}"
+                    : monitors[i].szPhysicalMonitorDescription.Trim();
+
+                result.Add(new MonitorInfoSummary(i, desc, src, raw));
             }
         }
-
-        return ids;
-    }
-
-    private static void ReleaseMonitors(List<MonitorEntry> entries)
-    {
-        if (entries.Count > 0)
+        finally
         {
-            PHYSICAL_MONITOR[] raw = entries.Select(e => e.Physical).ToArray();
-            DestroyPhysicalMonitors((uint)raw.Length, raw);
+            ReleaseMonitors(monitors);
         }
+
+        return result;
     }
 
     public static InputSourceType ToggleInput(AppConfig config)
     {
-        var monitors = GetOrderedMonitors();
+        var monitors = GetAllPhysicalMonitors();
         try
         {
             int index = config.MonitorIndex;
             if (index < 0 || index >= monitors.Count)
                 return InputSourceType.Unknown;
 
-            MonitorEntry target = monitors[index];
-            IntPtr handle = target.Physical.hPhysicalMonitor;
-            string stateKey = GetMonitorStateKey(target, index);
-
-            uint currentInput = ReadCurrentOrLastInput(handle, stateKey, config);
+            IntPtr handle = monitors[index].hPhysicalMonitor;
+            uint currentInput = ReadCurrentOrLastInput(handle, index, config);
 
             uint nextInput;
             InputSourceType intendedSource;
@@ -212,18 +165,53 @@ internal static class SwitchMonitor
             if (!SetVCPFeature(handle, VcpInputSelect, nextInput))
                 return ClassifyInput(currentInput, config);
 
-            // Kısa bekleme sonrası monitörün gerçek VCP 0x60 durumunu tekrar doğrula
             if (config.ModeSwitchDelayMs > 0)
                 Thread.Sleep(config.ModeSwitchDelayMs);
 
             if (TryReadHardwareInput(handle, config, out uint verifiedInput))
             {
-                SaveLastInputState(stateKey, verifiedInput);
+                SaveLastInputState(index, verifiedInput);
                 return ClassifyInput(verifiedInput, config);
             }
 
-            SaveLastInputState(stateKey, nextInput);
+            SaveLastInputState(index, nextInput);
             return intendedSource;
+        }
+        finally
+        {
+            ReleaseMonitors(monitors);
+        }
+    }
+
+    public static bool SetInputSource(int monitorIndex, InputSourceType targetSource, AppConfig config, bool forceWrite = false)
+    {
+        if (targetSource == InputSourceType.Unknown)
+            return false;
+
+        uint targetCode = targetSource == InputSourceType.Hdmi
+            ? config.HdmiInputCode
+            : config.DpInputCode;
+
+        var monitors = GetAllPhysicalMonitors();
+        try
+        {
+            if (monitorIndex < 0 || monitorIndex >= monitors.Count)
+                return false;
+
+            IntPtr handle = monitors[monitorIndex].hPhysicalMonitor;
+
+            if (!forceWrite && TryReadHardwareInput(handle, config, out uint currentHw) && currentHw == targetCode)
+            {
+                SaveLastInputState(monitorIndex, targetCode);
+                return true;
+            }
+
+            bool ok = SetVCPFeature(handle, VcpInputSelect, targetCode);
+            if (ok)
+            {
+                SaveLastInputState(monitorIndex, targetCode);
+            }
+            return ok;
         }
         finally
         {
@@ -258,23 +246,23 @@ internal static class SwitchMonitor
         return false;
     }
 
-    private static uint ReadCurrentOrLastInput(IntPtr hPhysicalMonitor, string stateKey, AppConfig config)
+    private static uint ReadCurrentOrLastInput(IntPtr hPhysicalMonitor, int monitorIndex, AppConfig config)
     {
         if (TryReadHardwareInput(hPhysicalMonitor, config, out uint hwInput))
             return hwInput;
 
-        string stateFile = GetStateFilePath(stateKey);
+        string stateFile = GetStateFilePath(monitorIndex);
         if (File.Exists(stateFile) && uint.TryParse(File.ReadAllText(stateFile).Trim(), out uint savedVal))
             return savedVal;
 
         return config.DpInputCode;
     }
 
-    private static void SaveLastInputState(string stateKey, uint inputCode)
+    private static void SaveLastInputState(int monitorIndex, uint inputCode)
     {
         try
         {
-            File.WriteAllText(GetStateFilePath(stateKey), inputCode.ToString());
+            File.WriteAllText(GetStateFilePath(monitorIndex), inputCode.ToString());
         }
         catch
         {
@@ -282,20 +270,6 @@ internal static class SwitchMonitor
         }
     }
 
-    private static string GetMonitorStateKey(MonitorEntry entry, int fallbackIndex)
-    {
-        if (!string.IsNullOrWhiteSpace(entry.HardwareId))
-        {
-            char[] safe = entry.HardwareId
-                .Where(char.IsLetterOrDigit)
-                .ToArray();
-            if (safe.Length > 0)
-                return new string(safe);
-        }
-
-        return fallbackIndex.ToString();
-    }
-
-    private static string GetStateFilePath(string stateKey)
-        => Path.Combine(Path.GetTempPath(), $"ekran_gecis_input_{stateKey}.txt");
+    private static string GetStateFilePath(int monitorIndex)
+        => Path.Combine(Path.GetTempPath(), $"ekran_gecis_input_{monitorIndex}.txt");
 }

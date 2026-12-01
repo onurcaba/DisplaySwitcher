@@ -1,59 +1,58 @@
 # DisplaySwitcher
 
-Çoklu monitör kurulumlarında seçili monitörün **DDC/CI giriş kaynağını (DisplayPort ⇄ HDMI)** tek tıkla değiştiren ve aktif kaynağa göre **Windows ekran modunu (Extend / Duplicate)** otomatik senkronize eden hafif, penceresiz Windows aracı.
+Çoklu monitör kurulumlarında hem **Bluetooth klavye bağlantı durumuna göre otomatik KVM geçişi** yapan hem de istenirse **tek tıkla DDC/CI giriş kaynağını (DisplayPort ⇄ HDMI) ve Windows ekran modunu (Extend / Duplicate)** değiştiren hafif Windows aracı.
 
-## Özellikler
+## Çalışma Modları
 
-- **DDC/CI Kaynak Geçişi (VCP `0x60`):** Monitörün fiziksel tuşlarına dokunmadan DisplayPort ve HDMI girişleri arasında geçiş yapar.
-- **Sabit Monitör İndeksleme:** Windows `Extend` ve `Duplicate` modları arasında geçiş yaparken `DISPLAY1` / `DISPLAY2` sırasını değiştirebildiği için monitörleri donanım kimliğine (`DeviceID`) göre deterministik olarak sıralar; seçtiğiniz `MonitorIndex` her zaman aynı fiziksel monitörü hedefler.
-- **Kesin Ekran Modu Senkronizasyonu:** Kaynak değişiminden sonra monitörün gerçek VCP `0x60` değerini doğrular ve `SetDisplayConfig` API'si ile hedef ekran topolojisini (`Duplicate`, `Extend`, `Internal`, `External`) kesin olarak uygular.
-- **Penceresiz Çalışma (`WinExe`):** Konsol penceresi açmadan arka planda anında çalışır; görev çubuğuna, masaüstü kısayoluna veya klavye/fare makrosuna atanabilir.
+### 1. Bluetooth Dinleme Modu (`"BluetoothMode": 1`)
+Uygulama **Sistem Tepsisi (System Tray)** üzerinde arka planda sürekli çalışır ve eşleşmiş Bluetooth klavyenizi (hem modern **BLE** hem **Classic Bluetooth**) gerçek zamanlı dinler:
+- **Bluetooth Klavye Bağlandığında:** Önce Windows ekran modu **`Extend`** yapılır, ardından `MonitorIndex` numaralı monitör **DisplayPort** (`15`) kaynağına geçirilir.
+- **Bluetooth Klavye Bağlantısı Koptuğunda:** `MonitorIndex` numaralı monitör **HDMI** (`17`) kaynağına geçirilir, ardından Windows ekran modu **`Duplicate`** yapılır.
+- **Sistem Tepsisi Sağ Tık Menüsü:**
+  - **Hedef Monitör Seçimi:** Bağlı fiziksel monitörleri (`Index 0`, `Index 1`) o anki kaynak durumuyla (`Şu an: DP` / `HDMI`) listeler ve tek tıkla hedef monitörü değiştirip `appsettings.json`'a kaydeder.
+  - **İzlenen Bluetooth Cihazı:** Otomatik klavye algılamayı kullanabilir veya eşleşmiş belirli bir Bluetooth cihazını seçebilirsiniz.
+  - Manuel olarak `DisplayPort + Extend` veya `HDMI + Duplicate` modlarını tetikleyebilirsiniz.
+  - **Ayarları Aç** ile `appsettings.json` dosyasını düzenleyebilirsiniz (kaydettiğiniz an yeniden başlatmaya gerek kalmadan ayarlar otomatik yüklenir).
+
+### 2. Klasik Tek Seferlik Mod (`"BluetoothMode": 0`)
+Sistem tepsisine yerleşmez; çalıştırıldığı an `MonitorIndex` numaralı monitörün kaynağını `DisplayPort ⇄ HDMI` arasında değiştirir, aktif kaynağa karşılık gelen ekran modunu uygular ve hemen kapanır.
 
 ## Yapılandırma (`appsettings.json`)
 
-Uygulama çalıştığı klasördeki `appsettings.json` dosyasını okur (dosya yoksa varsayılan değerlerle otomatik oluşturur). Kişisel/makineye özel ayarlarınızı Git'e göndermeden tutmak isterseniz `appsettings.Local.json` oluşturabilirsiniz (`.gitignore` tarafından hariç tutulur ve öncelikli okunur).
-
 ```json
 {
+  "BluetoothMode": 1,
+  "BluetoothDeviceName": "",
   "MonitorIndex": 0,
   "DpInputCode": 15,
   "HdmiInputCode": 17,
   "SyncDisplayModeWithInput": true,
   "HdmiDisplayMode": "Duplicate",
   "DpDisplayMode": "Extend",
-  "ModeSwitchDelayMs": 300
+  "ModeSwitchDelayMs": 400,
+  "BluetoothPollIntervalMs": 1500,
+  "BluetoothDisconnectDelayMs": 1500
 }
 ```
 
 | Parametre | Varsayılan | Açıklama |
 | :--- | :---: | :--- |
-| `MonitorIndex` | `0` | Kaynağı değiştirilecek fiziksel monitörün sıfır tabanlı indeksi (`0`, `1`, ...). |
-| `DpInputCode` | `15` | DisplayPort VCP `0x60` kodu (`0x0F` = `15`, AOC Q27E4U ve standart VESA). |
-| `HdmiInputCode` | `17` | HDMI-1 VCP `0x60` kodu (`0x11` = `17`, AOC Q27E4U ve standart VESA). |
-| `SyncDisplayModeWithInput` | `true` | `true` ise aktif kaynağa göre aşağıdaki ekran modlarını zorlar; `false` ise yalnızca `Extend` ⇄ `Duplicate` toggle yapar. |
-| `HdmiDisplayMode` | `"Duplicate"` | Monitör HDMI kaynağındayken uygulanacak Windows ekran modu (`Duplicate`, `Extend`, `Internal`, `External`). |
-| `DpDisplayMode` | `"Extend"` | Monitör DisplayPort kaynağındayken uygulanacak Windows ekran modu (`Duplicate`, `Extend`, `Internal`, `External`). |
-| `ModeSwitchDelayMs` | `300` | DDC/CI kaynak geçişinden sonra doğrulama ve ekran modu değişimi öncesi bekleme süresi (ms). |
+| `BluetoothMode` | `1` | `1` (`true`): Sistem tepsisinde Bluetooth dinleme modu. `0` (`false`): Tek seferlik geçiş yapıp kapanan klasik mod. |
+| `BluetoothDeviceName` | `""` | Boş bırakılırsa tüm eşleşmiş Bluetooth klavyeleri otomatik izler. Belirli bir cihaz için adını yazabilir veya tepsi menüsünden seçebilirsiniz. |
+| `MonitorIndex` | `0` | Kaynağı değiştirilecek fiziksel monitör indeksi (`0`, `1`, ...). Hem Bluetooth modunda hem klasik modda bu indeks kullanılır. |
+| `DpInputCode` | `15` | DisplayPort VCP `0x60` kodu (`0x0F` = `15`). |
+| `HdmiInputCode` | `17` | HDMI-1 VCP `0x60` kodu (`0x11` = `17`). |
+| `SyncDisplayModeWithInput` | `true` | `true` ise aktif kaynağa göre ekran modunu zorlar; `false` ise klasik modda yalnızca ekran modunu toggle eder. |
+| `HdmiDisplayMode` | `"Duplicate"` | HDMI kaynağındayken uygulanacak Windows ekran modu (`Duplicate`, `Extend`, `Internal`, `External`). |
+| `DpDisplayMode` | `"Extend"` | DisplayPort kaynağındayken uygulanacak Windows ekran modu (`Duplicate`, `Extend`, `Internal`, `External`). |
+| `ModeSwitchDelayMs` | `400` | DDC/CI kaynak geçişi ile topoloji değişimi arasındaki bekleme süresi (ms). |
+| `BluetoothPollIntervalMs` | `1500` | Donanım bildirimlerine (`WM_DEVICECHANGE`) ek olarak bağlantı durumunu doğrulama periyodu (ms). |
+| `BluetoothDisconnectDelayMs` | `1500` | Anlık sinyal dalgalanmalarında yanlış geçişi önlemek için kopma doğrulama bekleme süresi (ms). |
 
-### Komut Satırı Parametresi
-
-Config dosyasını değiştirmeden belirli bir monitör indeksini hedeflemek için indeks numarasını argüman olarak verebilirsiniz:
-
-```powershell
-DisplaySwitcher.exe 0
-DisplaySwitcher.exe 1
-```
-
-## Gereksinimler & Derleme
-
-- Windows 10 / 11
-- Monitör OSD menüsünde **DDC/CI = Yes / On** açık olmalıdır.
-- .NET SDK (`net11.0` — farklı bir .NET sürümü kullanıyorsanız `DisplaySwitcher.csproj` içindeki `<TargetFramework>` değerini `net8.0` veya `net9.0` olarak değiştirebilirsiniz).
-
-### Release Derleme (Publish)
+## Derleme ve Yayınlama (Publish)
 
 ```powershell
 dotnet publish -c Release -r win-x64 --no-self-contained
 ```
 
-Çıktı dosyaları `bin\Release\net11.0\win-x64\publish\` klasöründe oluşturulur (`bin/` ve `obj/` klasörleri `.gitignore` ile Git takibinden hariç tutulmuştur).
+Çıktı dosyaları `bin\Release\net11.0-windows\win-x64\publish\` klasöründe oluşturulur.

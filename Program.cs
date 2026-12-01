@@ -1,27 +1,61 @@
-﻿using DisplaySwitcher;
+﻿using System;
+using System.Threading;
+using System.Windows.Forms;
 
-var config = AppConfig.Load();
+namespace DisplaySwitcher;
 
-// Komut satırından monitör indeksi verildiyse (örn: DisplaySwitcher.exe 0) config değerini ez
-if (args.Length > 0 && int.TryParse(args[0], out int cliMonitorIndex))
+internal static class Program
 {
-    config.MonitorIndex = cliMonitorIndex;
-}
-
-InputSourceType activeSource = SwitchMonitor.ToggleInput(config);
-
-if (config.SyncDisplayModeWithInput)
-{
-    if (activeSource == InputSourceType.Hdmi)
+    [STAThread]
+    private static void Main(string[] args)
     {
-        SwitchMode.SetMode(config.HdmiDisplayMode);
+        var config = AppConfig.Load();
+
+        // Komut satırından monitör indeksi verildiyse (örn: DisplaySwitcher.exe 0) config değerini ez
+        if (args.Length > 0 && int.TryParse(args[0], out int cliMonitorIndex))
+        {
+            config.MonitorIndex = cliMonitorIndex;
+        }
+
+        // BluetoothMode == 1 (true) ise Sistem Tepsisinde sürekli dinleme modunda çalış
+        if (config.IsBluetoothModeEnabled)
+        {
+            using var singleInstanceMutex = new Mutex(true, @"Local\DisplaySwitcher_BluetoothTray_Mutex", out bool createdNew);
+            if (!createdNew)
+            {
+                return;
+            }
+
+            Application.SetHighDpiMode(HighDpiMode.SystemAware);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            using var context = new TrayApplicationContext(config);
+            Application.Run(context);
+            return;
+        }
+
+        // BluetoothMode == 0 (false) ise eski sistemle tek seferlik geçiş yap ve kapan
+        RunOneShotToggle(config);
     }
-    else if (activeSource == InputSourceType.DisplayPort)
+
+    private static void RunOneShotToggle(AppConfig config)
     {
-        SwitchMode.SetMode(config.DpDisplayMode);
+        InputSourceType activeSource = SwitchMonitor.ToggleInput(config);
+
+        if (config.SyncDisplayModeWithInput)
+        {
+            if (activeSource == InputSourceType.Hdmi)
+            {
+                SwitchMode.SetMode(config.HdmiDisplayMode);
+            }
+            else if (activeSource == InputSourceType.DisplayPort)
+            {
+                SwitchMode.SetMode(config.DpDisplayMode);
+            }
+        }
+        else
+        {
+            SwitchMode.Toggle();
+        }
     }
-}
-else
-{
-    SwitchMode.Toggle();
 }
